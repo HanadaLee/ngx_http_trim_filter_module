@@ -1,7 +1,7 @@
 
 /*
- *  Copyright (C) 2010-2013 Alibaba Group Holding Limited
- *  Copyright (C) Hanada
+ * Copyright (C) 2010-2013 Alibaba Group Holding Limited
+ * Copyright (C) Hanada
  */
 
 
@@ -19,18 +19,18 @@
 
 
 typedef struct {
-    u_char         pending[NGX_HTTP_TRIM_PENDING];
-    size_t         len;
-    const char    *raw;
-    size_t         raw_len;
-    ngx_uint_t     state;
-    ngx_uint_t     pre;
-    ngx_uint_t     js;
-    ngx_uint_t     css;
-    ngx_uint_t     compact;
-    ngx_uint_t     quote;
-    ngx_uint_t     escape;
-    ngx_uint_t     space;
+    u_char                     pending[NGX_HTTP_TRIM_PENDING];
+    size_t                     len;
+    const char                *raw;
+    size_t                     raw_len;
+    ngx_uint_t                 state;
+    ngx_uint_t                 pre;
+    ngx_uint_t                 js;
+    ngx_uint_t                 css;
+    ngx_uint_t                 compact;
+    ngx_uint_t                 quote;
+    ngx_uint_t                 escape;
+    ngx_uint_t                 space;
 } ngx_http_trim_parser_t;
 
 
@@ -45,6 +45,149 @@ typedef enum {
     ngx_http_trim_state_tail,
     ngx_http_trim_state_copy
 } ngx_http_trim_state_e;
+
+
+typedef struct {
+    ngx_hash_t                 types;
+    ngx_array_t               *types_keys;
+
+#if (NGX_EXPR)
+    ngx_array_t               *js;
+    ngx_array_t               *css;
+    ngx_array_t               *trim;
+#else
+    ngx_http_complex_value_t  *js;
+    ngx_http_complex_value_t  *css;
+    ngx_http_complex_value_t  *trim;
+#endif
+} ngx_http_trim_loc_conf_t;
+
+
+typedef struct {
+    ngx_http_trim_parser_t     parser;
+    ngx_chain_t               *free;
+    ngx_chain_t               *busy;
+    off_t                      tin;
+    off_t                      tout;
+} ngx_http_trim_ctx_t;
+
+
+static ngx_int_t ngx_http_trim_header_filter(ngx_http_request_t *r);
+static ngx_int_t ngx_http_trim_body_filter(ngx_http_request_t *r,
+    ngx_chain_t *in);
+
+static ngx_int_t ngx_http_trim_add_variables(ngx_conf_t *cf);
+static ngx_int_t ngx_http_trim_bytes_variable(ngx_http_request_t *r,
+    ngx_http_variable_value_t *v, uintptr_t data);
+static ngx_int_t ngx_http_trim_original_bytes_variable(ngx_http_request_t *r,
+    ngx_http_variable_value_t *v, uintptr_t data);
+
+static void *ngx_http_trim_create_loc_conf(ngx_conf_t *cf);
+static char *ngx_http_trim_merge_loc_conf(ngx_conf_t *cf,
+    void *parent, void *child);
+static ngx_int_t ngx_http_trim_filter_init(ngx_conf_t *cf);
+
+
+static ngx_command_t  ngx_http_trim_commands[] = {
+
+    { ngx_string("trim"),
+#if (NGX_EXPR)
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
+      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
+      |NGX_CONF_FLAG,
+      ngx_conf_set_conditional_flag_slot,
+#else
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_http_set_complex_value_slot,
+#endif
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_trim_loc_conf_t, trim),
+      NULL },
+
+    { ngx_string("trim_js"),
+#if (NGX_EXPR)
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
+      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
+      |NGX_CONF_FLAG,
+      ngx_conf_set_conditional_flag_slot,
+#else
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_http_set_complex_value_slot,
+#endif
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_trim_loc_conf_t, js),
+      NULL },
+
+    { ngx_string("trim_css"),
+#if (NGX_EXPR)
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
+      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
+      |NGX_CONF_FLAG,
+      ngx_conf_set_conditional_flag_slot,
+#else
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
+      ngx_http_set_complex_value_slot,
+#endif
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_trim_loc_conf_t, css),
+      NULL },
+
+    { ngx_string("trim_types"),
+      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_1MORE,
+      ngx_http_types_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_trim_loc_conf_t, types_keys),
+      &ngx_http_html_default_types[0] },
+
+      ngx_null_command
+};
+
+
+static ngx_http_module_t  ngx_http_trim_filter_module_ctx = {
+    ngx_http_trim_add_variables,             /* preconfiguration */
+    ngx_http_trim_filter_init,               /* postconfiguration */
+
+    NULL,                                    /* create main configuration */
+    NULL,                                    /* init main configuration */
+
+    NULL,                                    /* create server configuration */
+    NULL,                                    /* merge server configuration */
+
+    ngx_http_trim_create_loc_conf,           /* create location configuration */
+    ngx_http_trim_merge_loc_conf             /* merge location configuration */
+};
+
+
+ngx_module_t  ngx_http_trim_filter_module = {
+    NGX_MODULE_V1,
+    &ngx_http_trim_filter_module_ctx,        /* module context */
+    ngx_http_trim_commands,                  /* module directives */
+    NGX_HTTP_MODULE,                         /* module type */
+    NULL,                                    /* init master */
+    NULL,                                    /* init module */
+    NULL,                                    /* init process */
+    NULL,                                    /* init thread */
+    NULL,                                    /* exit thread */
+    NULL,                                    /* exit process */
+    NULL,                                    /* exit master */
+    NGX_MODULE_V1_PADDING
+};
+
+
+static ngx_http_output_header_filter_pt  ngx_http_next_header_filter;
+static ngx_http_output_body_filter_pt    ngx_http_next_body_filter;
+
+
+static ngx_http_variable_t  ngx_http_trim_vars[] = {
+
+    { ngx_string("trim_bytes"), NULL,
+      ngx_http_trim_bytes_variable, 0, 0, 0 },
+
+    { ngx_string("trim_original_bytes"), NULL,
+      ngx_http_trim_original_bytes_variable, 0, 0, 0 },
+
+      ngx_http_null_variable
+};
 
 
 static ngx_uint_t
@@ -91,9 +234,9 @@ static ngx_uint_t
 ngx_http_trim_tag_scan(ngx_http_trim_parser_t *ctx, u_char *dst,
     size_t *written)
 {
-    const u_char  *s;
     size_t         i, j, name, end, attr, value, value_len, out;
     ngx_uint_t     closing, quote, type_seen, language_seen, compatible;
+    const u_char  *s;
 
     static const char  *raw[] = {
         "script", "style", "title", "textarea", "xmp", "iframe",
@@ -133,15 +276,23 @@ ngx_http_trim_tag_scan(ngx_http_trim_parser_t *ctx, u_char *dst,
             i++;
         }
 
+        /*
+         * Emit at most one space per consumed run.  Before '>', keep
+         * it only after a trailing slash in an unquoted value.
+         */
+        if (i > j && (i < end || s[j - 1] == '/')) {
+            if (out >= i) {
+                return 0;
+            }
+
+            dst[out++] = ' ';
+        }
+
         if (i == end) {
             break;
         }
 
         if (s[i] == '/' && i + 1 == end) {
-            if (i > j) {
-                dst[out++] = ' ';
-            }
-
             dst[out++] = '/';
             i++;
             break;
@@ -169,7 +320,6 @@ ngx_http_trim_tag_scan(ngx_http_trim_parser_t *ctx, u_char *dst,
         }
 
         j = i;
-        dst[out++] = ' ';
         ngx_memcpy(dst + out, s + attr, i - attr);
         out += i - attr;
         while (i < end && ngx_http_trim_is_space(s[i])) {
@@ -215,11 +365,6 @@ ngx_http_trim_tag_scan(ngx_http_trim_parser_t *ctx, u_char *dst,
             out += value_len;
             if (quote) {
                 dst[out++] = s[i++];
-            }
-
-            /* An unquoted value ending in '/' must stay separated from '>'. */
-            if (!quote && out && dst[out - 1] == '/' && i < end) {
-                dst[out++] = ' ';
             }
 
         } else {
@@ -295,13 +440,13 @@ ngx_http_trim_tag_scan(ngx_http_trim_parser_t *ctx, u_char *dst,
         return 1;
     }
 
-    for (i = 0; raw[i]; i++) {
+    for (i = 0; raw[i] != NULL; i++) {
         if (ngx_http_trim_equal(s + 1, name, raw[i])) {
             ctx->raw = raw[i];
             ctx->raw_len = name;
             ctx->state = ngx_http_trim_state_raw;
             ctx->compact = compatible
-                         && ((i == 0 && ctx->js) || (i == 1 && ctx->css));
+                           && ((i == 0 && ctx->js) || (i == 1 && ctx->css));
             ctx->quote = 0;
             ctx->escape = 0;
             ctx->space = 0;
@@ -541,8 +686,8 @@ ngx_http_trim_parse(ngx_http_trim_parser_t *ctx, const u_char *src, size_t len,
                 dst[out++] = c;
                 ctx->len = 0;
                 ctx->quote = 0;
-                ctx->state = c == '>' ? ngx_http_trim_state_data
-                                   : ngx_http_trim_state_tail;
+                ctx->state = (c == '>') ? ngx_http_trim_state_data
+                                        : ngx_http_trim_state_tail;
 
             } else {
                 ngx_memcpy(dst + out, ctx->pending, n);
@@ -552,8 +697,9 @@ ngx_http_trim_parse(ngx_http_trim_parser_t *ctx, const u_char *src, size_t len,
                  * Script escaped states need HTML's full tokenizer.
                  * Do not reinterpret subsequent bytes as markup.
                  */
-                ctx->state = ngx_strcmp(ctx->raw, "script") == 0
-                           ? ngx_http_trim_state_copy : ngx_http_trim_state_raw;
+                ctx->state = (ngx_strcmp(ctx->raw, "script") == 0)
+                             ? ngx_http_trim_state_copy
+                             : ngx_http_trim_state_raw;
                 ctx->compact = 0;
                 i--;
             }
@@ -595,145 +741,6 @@ ngx_http_trim_finish(ngx_http_trim_parser_t *ctx, u_char *dst)
 }
 
 
-typedef struct {
-    ngx_hash_t                   types;
-    ngx_array_t                 *types_keys;
-
-#if (NGX_EXPR)
-    ngx_array_t                 *js;
-    ngx_array_t                 *css;
-    ngx_array_t                 *trim;
-#else
-    ngx_http_complex_value_t    *js;
-    ngx_http_complex_value_t    *css;
-    ngx_http_complex_value_t    *trim;
-#endif
-} ngx_http_trim_loc_conf_t;
-
-
-typedef struct {
-    ngx_http_trim_parser_t   parser;
-    ngx_chain_t             *free;
-    ngx_chain_t             *busy;
-    off_t                    tin;
-    off_t                    tout;
-} ngx_http_trim_ctx_t;
-
-
-static ngx_int_t ngx_http_trim_add_variables(ngx_conf_t *cf);
-static ngx_int_t ngx_http_trim_bytes_variable(ngx_http_request_t *r,
-    ngx_http_variable_value_t *v, uintptr_t data);
-static ngx_int_t ngx_http_trim_original_bytes_variable(ngx_http_request_t *r,
-    ngx_http_variable_value_t *v, uintptr_t data);
-
-static void *ngx_http_trim_create_loc_conf(ngx_conf_t *cf);
-static char *ngx_http_trim_merge_loc_conf(ngx_conf_t *cf,
-    void *parent, void *child);
-static ngx_int_t ngx_http_trim_filter_init(ngx_conf_t *cf);
-
-
-static ngx_command_t  ngx_http_trim_commands[] = {
-
-    { ngx_string("trim"),
-#if (NGX_EXPR)
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
-      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
-      |NGX_CONF_FLAG,
-      ngx_conf_set_conditional_flag_slot,
-#else
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
-      ngx_http_set_complex_value_slot,
-#endif
-      NGX_HTTP_LOC_CONF_OFFSET,
-      offsetof(ngx_http_trim_loc_conf_t, trim),
-      NULL },
-
-    { ngx_string("trim_js"),
-#if (NGX_EXPR)
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
-      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
-      |NGX_CONF_FLAG,
-      ngx_conf_set_conditional_flag_slot,
-#else
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
-      ngx_http_set_complex_value_slot,
-#endif
-      NGX_HTTP_LOC_CONF_OFFSET,
-      offsetof(ngx_http_trim_loc_conf_t, js),
-      NULL },
-
-    { ngx_string("trim_css"),
-#if (NGX_EXPR)
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF
-      |NGX_HTTP_MAIN_WHEN_CONF|NGX_HTTP_SRV_WHEN_CONF|NGX_HTTP_LOC_WHEN_CONF
-      |NGX_CONF_FLAG,
-      ngx_conf_set_conditional_flag_slot,
-#else
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_TAKE1,
-      ngx_http_set_complex_value_slot,
-#endif
-      NGX_HTTP_LOC_CONF_OFFSET,
-      offsetof(ngx_http_trim_loc_conf_t, css),
-      NULL },
-
-    { ngx_string("trim_types"),
-      NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_CONF_1MORE,
-      ngx_http_types_slot,
-      NGX_HTTP_LOC_CONF_OFFSET,
-      offsetof(ngx_http_trim_loc_conf_t, types_keys),
-      &ngx_http_html_default_types[0] },
-
-      ngx_null_command
-};
-
-
-static ngx_http_module_t  ngx_http_trim_filter_module_ctx = {
-    ngx_http_trim_add_variables,             /* preconfiguration */
-    ngx_http_trim_filter_init,               /* postconfiguration */
-
-    NULL,                                    /* create main configuration */
-    NULL,                                    /* init main configuration */
-
-    NULL,                                    /* create server configuration */
-    NULL,                                    /* merge server configuration */
-
-    ngx_http_trim_create_loc_conf,           /* create location configuration */
-    ngx_http_trim_merge_loc_conf             /* merge location configuration */
-};
-
-
-ngx_module_t  ngx_http_trim_filter_module = {
-    NGX_MODULE_V1,
-    &ngx_http_trim_filter_module_ctx,        /* module context */
-    ngx_http_trim_commands,                  /* module directives */
-    NGX_HTTP_MODULE,                         /* module type */
-    NULL,                                    /* init master */
-    NULL,                                    /* init module */
-    NULL,                                    /* init process */
-    NULL,                                    /* init thread */
-    NULL,                                    /* exit thread */
-    NULL,                                    /* exit process */
-    NULL,                                    /* exit master */
-    NGX_MODULE_V1_PADDING
-};
-
-
-static ngx_http_output_header_filter_pt ngx_http_next_header_filter;
-static ngx_http_output_body_filter_pt ngx_http_next_body_filter;
-
-
-static ngx_http_variable_t  ngx_http_trim_vars[] = {
-
-    { ngx_string("trim_bytes"), NULL,
-      ngx_http_trim_bytes_variable, 0, 0, 0 },
-
-    { ngx_string("trim_original_bytes"), NULL,
-      ngx_http_trim_original_bytes_variable, 0, 0, 0 },
-
-    { ngx_null_string, NULL, NULL, 0, 0, 0 }
-};
-
-
 static ngx_int_t
 ngx_http_trim_header_filter(ngx_http_request_t *r)
 {
@@ -748,14 +755,14 @@ ngx_http_trim_header_filter(ngx_http_request_t *r)
 #if (NGX_EXPR)
     if (ngx_http_get_expr_flag_value(r, conf->trim) != 1
 #else
-    if (!conf->trim
+    if (conf->trim == NULL
 #endif
         || r->headers_out.status != NGX_HTTP_OK
         || r->header_only
         || (r->method & NGX_HTTP_HEAD)
         || r != r->main
         || r->headers_out.content_length_n == 0
-        || (r->headers_out.content_encoding
+        || (r->headers_out.content_encoding != NULL
             && r->headers_out.content_encoding->value.len)
         || ngx_http_test_content_type(r, &conf->types) == NULL)
     {
@@ -783,7 +790,7 @@ ngx_http_trim_header_filter(ngx_http_request_t *r)
     ctx->parser.js = (ngx_http_get_expr_flag_value(r, conf->js) == 1);
     ctx->parser.css = (ngx_http_get_expr_flag_value(r, conf->css) == 1);
 #else
-    if (conf->js) {
+    if (conf->js != NULL) {
         if (ngx_http_complex_value(r, conf->js, &flag) != NGX_OK) {
             return NGX_ERROR;
         }
@@ -795,7 +802,7 @@ ngx_http_trim_header_filter(ngx_http_request_t *r)
         }
     }
 
-    if (conf->css) {
+    if (conf->css != NULL) {
         if (ngx_http_complex_value(r, conf->css, &flag) != NGX_OK) {
             return NGX_ERROR;
         }
@@ -832,7 +839,7 @@ ngx_http_trim_consume(ngx_chain_t *in)
             break;
         }
 
-        if (b->shadow) {
+        if (b->shadow != NULL) {
             b->shadow->pos = b->shadow->last;
             if (b->shadow->in_file) {
                 b->shadow->file_pos = b->shadow->file_last;
@@ -851,7 +858,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
     ngx_int_t             rc;
     ngx_buf_t            *b, *src;
     ngx_chain_t          *cl, *ln, *out, **ll;
-    ngx_http_trim_ctx_t   *ctx;
+    ngx_http_trim_ctx_t  *ctx;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_trim_filter_module);
     if (ctx == NULL) {
@@ -872,6 +879,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
             return NGX_ERROR;
         }
 
+        /* Parsing and EOF can emit at most the input plus pending bytes. */
         size = len + ctx->parser.len;
         if (size < len) {
             return NGX_ERROR;
@@ -892,7 +900,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
              * Free a reusable large allocation rather than retaining every
              * old capacity until the request pool is destroyed.
              */
-            if (start) {
+            if (start != NULL) {
                 (void) ngx_pfree(r->pool, start);
             }
             start = ngx_pnalloc(r->pool, size);
@@ -929,6 +937,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
             b->temporary = 1;
             b->shadow = src;
             b->last_shadow = 1;
+
         } else {
             /*
              * The parser owns any unfinished prefix, so the producer can
@@ -951,7 +960,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
     ngx_http_trim_consume(ctx->busy);
     ngx_http_trim_consume(out);
     ngx_chain_update_chains(r->pool, &ctx->free, &ctx->busy, &out,
-                           (ngx_buf_tag_t) &ngx_http_trim_filter_module);
+                            (ngx_buf_tag_t) &ngx_http_trim_filter_module);
 
     return rc;
 }
@@ -960,7 +969,7 @@ ngx_http_trim_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
 static ngx_int_t
 ngx_http_trim_add_variables(ngx_conf_t *cf)
 {
-    ngx_http_variable_t   *var, *v;
+    ngx_http_variable_t  *var, *v;
 
     for (v = ngx_http_trim_vars; v->name.len; v++) {
         var = ngx_http_add_variable(cf, &v->name, v->flags);
@@ -980,7 +989,7 @@ static ngx_int_t
 ngx_http_trim_bytes_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *v, uintptr_t data)
 {
-    ngx_http_trim_ctx_t   *ctx;
+    ngx_http_trim_ctx_t  *ctx;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_trim_filter_module);
 
@@ -1007,7 +1016,7 @@ static ngx_int_t
 ngx_http_trim_original_bytes_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *v, uintptr_t data)
 {
-    ngx_http_trim_ctx_t   *ctx;
+    ngx_http_trim_ctx_t  *ctx;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_trim_filter_module);
 
@@ -1033,7 +1042,7 @@ ngx_http_trim_original_bytes_variable(ngx_http_request_t *r,
 static void *
 ngx_http_trim_create_loc_conf(ngx_conf_t *cf)
 {
-    ngx_http_trim_loc_conf_t *conf;
+    ngx_http_trim_loc_conf_t  *conf;
 
     conf = ngx_pcalloc(cf->pool, sizeof(ngx_http_trim_loc_conf_t));
     if (conf == NULL) {
@@ -1059,11 +1068,12 @@ ngx_http_trim_create_loc_conf(ngx_conf_t *cf)
     return conf;
 }
 
+
 static char *
 ngx_http_trim_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 {
-    ngx_http_trim_loc_conf_t *prev = parent;
-    ngx_http_trim_loc_conf_t *conf = child;
+    ngx_http_trim_loc_conf_t  *prev = parent;
+    ngx_http_trim_loc_conf_t  *conf = child;
 
     if (ngx_http_merge_types(cf, &conf->types_keys, &conf->types,
                              &prev->types_keys, &prev->types,
